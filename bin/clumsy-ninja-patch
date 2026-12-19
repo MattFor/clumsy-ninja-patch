@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""clumsy-ninja-patch: fix the touch offset of Clumsy Ninja 1.33.5 for Android, lift its 30 fps limit, make its save readable.
+"""clumsy-ninja-patch: fix the touch offset of Clumsy Ninja 1.33.5 for Android, lift its 30 fps limit, make its store free
+and its save readable.
 
 Works on your own copy of the game: pull it from the phone, patch it, install the result.
-Every patched copy gets the touch fix: the game window covers the display cutout.
+Every patched copy gets the touch fixes: the game window covers the display cutout, and the camera follows a finger
+without steps.
 """
 
 import argparse
@@ -24,6 +26,18 @@ LIB_SHA256 = "c0bbaf34b33adbe5aa121b98792ac4346f8ee7a4b9ee2cca315c34fbd333f6d1"
 MODE = (0x1FDB15C, struct.pack("<I", 2))
 # FrameManager::Update, the frame limit for modes 0 and 1: `orr w9, wzr, #60`
 LIMIT = (0x8F4184, bytes.fromhex("e90f1e32"))
+# TouchManager::HandleTouchEvent drops a move closer than 2% of the screen to the last one it took, so the camera
+# follows a finger in steps of 29 by 62 pixels on a 1440x3120 display. Keep that check for the first move, which
+# tells a drag from a tap, and take every move after it:
+# `fcmp; b.le skip; ldr w8, [x19, #0x70]; cmp w8, #1; b.eq take` becomes `ldr; cmp; b.eq take; fcmp; b.le skip`
+DRAG = (
+	0x97B0E4,
+	bytes.fromhex("0020241e2d040054687240b91f05007160000054"),
+	bytes.fromhex("687240b91f050071a00000540020241ecd030054"),
+)
+# IAP::Update: the store refuses every purchase now, so grant it as a store receipt did.
+# `bl NmgIAP::PurchaseItem; cmp w0, #5; b.eq` becomes `bl IAP::AcceptPurchase; strb wzr, [x20]; b` (x20: purchase in progress)
+STORE = (0x9E4FC0, bytes.fromhex("20b7f6971f14007180010054"), bytes.fromhex("c008f6979f0200390c000014"))
 FPS = {
 	# fps: (mode, frame limit instruction or None to keep 60)
 	60: (1, None),
@@ -76,14 +90,18 @@ def patch_bytes(data, offset, old, new):
 	data[offset : offset + len(old)] = new
 
 
-def patch_lib(lib, fps):
+def patch_lib(lib, fps, free_store=False):
 	if hashlib.sha256(lib).hexdigest() != LIB_SHA256:
 		die(f"{LIB} is not the 1.33.5 build this tool knows (or is patched already)")
-	mode, limit = FPS[fps]
 	data = bytearray(lib)
-	patch_bytes(data, MODE[0], MODE[1], struct.pack("<I", mode))
-	if limit:
-		patch_bytes(data, LIMIT[0], LIMIT[1], limit)
+	patch_bytes(data, *DRAG)
+	if fps:
+		mode, limit = FPS[fps]
+		patch_bytes(data, MODE[0], MODE[1], struct.pack("<I", mode))
+		if limit:
+			patch_bytes(data, LIMIT[0], LIMIT[1], limit)
+	if free_store:
+		patch_bytes(data, *STORE)
 	return bytes(data)
 
 
@@ -143,6 +161,7 @@ def main():
 	p.add_argument("apk", type=Path, help="the game's base.apk, as pulled from the phone")
 	p.add_argument("out", type=Path, help="the patched, signed APK to write")
 	p.add_argument("--fps", type=int, choices=sorted(FPS), help="frame rate limit (shipped: 30, kept without this)")
+	p.add_argument("--free-store", action="store_true", help="grant every purchase in the store for free")
 	p.add_argument("--debuggable", action="store_true", help="let adb backup copy the save")
 	p.add_argument(
 		"--keystore",
@@ -164,8 +183,8 @@ def main():
 				if item.filename.startswith("META-INF/") and item.filename.endswith(SIGNATURE_FILES):
 					continue
 				data = src.read(item)
-				if item.filename == LIB and args.fps:
-					data = patch_lib(data, args.fps)
+				if item.filename == LIB:
+					data = patch_lib(data, args.fps, args.free_store)
 				elif item.filename == "AndroidManifest.xml":
 					data = patch_app_class(data)
 					if args.debuggable:

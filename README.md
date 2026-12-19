@@ -3,14 +3,16 @@
 [![CI](https://github.com/MattFor/clumsy-ninja-patch/actions/workflows/ci.yml/badge.svg)](https://github.com/MattFor/clumsy-ninja-patch/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Patches your own copy of Clumsy Ninja for Android: a touch fix for phones with a camera cutout, 60 or 120 frames per second, and a save backup.
+Patches your own copy of Clumsy Ninja for Android: touch fixes, 60 or 120 frames per second, a free store and a save backup.
 
 ![Clumsy Ninja on an Android phone: the ninja in the dojo, above the first list of tasks](docs/images/clumsy-ninja-patch.png)
 
 ## Features
 
 - Fix the touch offset on a phone with a camera cutout. Without the patch a touch lands above the finger, more so near the bottom.
+- Make the camera follow a finger. The game ignores a move shorter than 2% of the screen, so a drag moved the camera in jumps of up to 62 pixels.
 - Lift the limit of 30 frames per second. `--fps 60` and `--fps 120` change the fixed step of the engine in your copy of the package.
+- Make the store free with `--free-store`. The game went offline in 2018, and its store refuses every purchase.
 - Back up the save. The game keeps its progress only on the phone, where nothing can copy it. `--debuggable` lets `adb backup` read it.
 - The tool refuses every other build of the game. It compares the hash of the game library before it changes a byte.
 - It signs the result with a key of its own and keeps the key, so a later patched copy installs over the first.
@@ -36,13 +38,13 @@ cd clumsy-ninja-patch
 ```sh
 adb shell pm path --user 0 com.naturalmotion.clumsyninja    # prints package:/data/app/…/base.apk
 adb pull /data/app/…/base.apk
-clumsy-ninja-patch base.apk patched.apk --fps 120 --debuggable
+clumsy-ninja-patch base.apk patched.apk --fps 120 --free-store --debuggable
 ```
 
 > [!CAUTION]
 > Android installs the patched copy only after you remove the original. That deletes the progress made so far.
 
-Long play at 120 frames per second is not tested, and `--fps 60` is not measured on a device. [docs/details.md](docs/details.md) has the install steps, the storage permission fix, the save backup and how the patch works.
+Long play at 120 frames per second is not tested, and `--fps 60` is not measured on a device. The menus stay at 30 frames per second. [docs/details.md](docs/details.md) has the install steps, the storage permission fix, the save backup and how the patch works.
 
 ## Removal
 

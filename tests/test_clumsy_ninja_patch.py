@@ -73,6 +73,12 @@ class Library(unittest.TestCase):
 		with self.assertRaises(SystemExit):
 			patch.patch_bytes(bytearray(8), 0, b"\x02\0\0\0", b"\x01\0\0\0")
 
+	def test_code_patches_replace_whole_instructions(self):
+		for offset, old, new in (patch.DRAG, patch.STORE):
+			self.assertEqual(len(old), len(new))
+			self.assertEqual(len(old) % 4, 0)
+			self.assertEqual(offset % 4, 0)
+
 	def test_replaces_expected_bytes(self):
 		data = bytearray(b"\x02\0\0\0rest")
 		patch.patch_bytes(data, 0, b"\x02\0\0\0", b"\x01\0\0\0")

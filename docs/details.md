@@ -1,7 +1,7 @@
 # Details
 
 Clumsy Ninja for Android went offline-only in 2018. Its sign-in fails and its cloud save does nothing, so the
-progress lives only on the phone. On a current phone the game has four more problems. This page covers each.
+progress lives only on the phone. On a current phone the game has more problems. This page covers each.
 
 Everything here is for build 1.33.5 of `com.naturalmotion.clumsyninja` on a 64-bit ARM phone, with your own copy of
 the game.
@@ -30,7 +30,17 @@ one small class as `classes2.dex` and names it as the application class in the m
 mode of the game window to `shortEdges`. Its source is in `src/`.
 
 Checked on that phone with Android 17: the window is 3120 pixels high and the picture is shown at its own size.
-`clumsy-ninja-patch base.apk patched.apk` with no option makes a copy that has only this fix.
+`clumsy-ninja-patch base.apk patched.apk` with no option makes a copy that has only the touch fixes: this one and the
+next.
+
+## A drag moves the camera in jumps
+
+The game ignores a finger move that is shorter than 2% of the screen, measured from the last move it took. That is 29
+pixels across and 62 pixels up and down on a 1440x3120 display. So the camera follows a drag in jumps, most visibly up
+and down. At 120 frames per second, a steady drag moved the camera on every eighth or ninth frame.
+
+Every patched copy keeps the check for the first move of a touch, where it tells a drag from a tap. After that it takes
+every move. The camera then moves on every frame of a drag, and grabbing the ninja follows the finger the same way.
 
 ## The game runs at 30 frames per second
 
@@ -50,7 +60,7 @@ of the package. `--fps 60` selects mode 1. `--fps 120` selects mode 0 and raises
 adb shell pm path --user 0 com.naturalmotion.clumsyninja   # prints package:/data/app/…/base.apk
 adb pull /data/app/…/base.apk
 adb pull /sdcard/Android/obb/com.naturalmotion.clumsyninja obb
-clumsy-ninja-patch base.apk patched.apk --fps 60 --debuggable
+clumsy-ninja-patch base.apk patched.apk --fps 60 --free-store --debuggable
 ```
 
 The tool needs Python 3, a JDK (`keytool`) and the Android build-tools (`zipalign`, `apksigner`) on `PATH` or under
@@ -63,6 +73,20 @@ Measured on a Galaxy S24 Ultra with Android 17 and a 120 Hz display: 30 frames p
 > [!WARNING]
 > Mode 0 ties the physics to the real frame time, and the game never shipped with it. Long play at 120 is not tested
 > yet. `--fps 60` is not measured on a device.
+
+The menus stay at 30 frames per second. Each menu is a Scaleform movie with its own frame rate in the data file. Its
+tweens run on time, so a higher rate makes them smoother. But most menus also hold timeline animations, which advance
+one step per frame: at 120 they would run four times too fast.
+
+## The store refuses every purchase
+
+The game went offline in 2018, and Google Play no longer sells its purchases. Each one ends in "In-App Purchases are
+currently disabled on your device".
+
+`--free-store` grants the purchase instead, with the game's own code for a completed purchase: the gems, coins or items
+arrive, and the game shows "Purchase successful". Checked on the phone: a gem pack and a coin pack in a row, and both
+amounts were still there after a restart. A pack bought from the "You need more gems!" window of an outfit works the
+same way.
 
 ## The save cannot be copied
 
@@ -79,8 +103,10 @@ adb restore clumsy-ninja.ab
 Start the game and leave it with the Home key before a backup. Android skips an app that was force-stopped, and the
 archive is then only 47 bytes.
 
-Backup and restore are checked on Android 11, backup also on Android 17. `run-as` does not reach the folder,
-debuggable or not.
+A restore sets the storage permission back to denied. Grant it again as above, or the game stops at its permission
+screen.
+
+Backup and restore are checked on Android 11 and Android 17. `run-as` does not reach the folder, debuggable or not.
 
 ## Install the patched copy
 
