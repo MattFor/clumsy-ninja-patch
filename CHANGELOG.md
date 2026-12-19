@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Every patched copy comes back from the home screen without a loading screen after a break of less than 30 minutes.
+
 ## [1.0.0] - 21:48 CET 19-12-2026
 
 ### Added

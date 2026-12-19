@@ -42,6 +42,16 @@ and down. At 120 frames per second, a steady drag moved the camera on every eigh
 Every patched copy keeps the check for the first move of a touch, where it tells a drag from a tap. After that it takes
 every move. The camera then moves on every frame of a drag, and grabbing the ninja follows the finger the same way.
 
+## Every return to the game shows a loading screen
+
+When you come back from the home screen or another app, the game keeps its graphics and sound in memory. It still shows
+a loading screen for a few seconds. Behind it, the game moves the ninja into a new activity, such as sleep or yoga, and
+runs the time you were away.
+
+Every patched copy skips that step after a break of less than 30 minutes. The ninja goes on with what he was doing, and
+an open store or window stays open. The quest pause timer and the XP boost icon come back as before. After 30 minutes or
+more, the game shows the loading screen and a new activity as before.
+
 ## The game runs at 30 frames per second
 
 The engine steps at a fixed rate, whatever the display can do. `FrameManager::s_mode` in `libClumsyNinja.so` selects

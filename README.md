@@ -11,6 +11,7 @@ Patches your own copy of Clumsy Ninja for Android: touch fixes, 60 or 120 frames
 
 - Fix the touch offset on a phone with a camera cutout. Without the patch a touch lands above the finger, more so near the bottom.
 - Make the camera follow a finger. The game ignores a move shorter than 2% of the screen, so a drag moved the camera in jumps of up to 62 pixels.
+- Come back to the game without a loading screen. After a break of less than 30 minutes, the ninja goes on with what he was doing.
 - Lift the limit of 30 frames per second. `--fps 60` and `--fps 120` change the fixed step of the engine in your copy of the package.
 - Make the store free with `--free-store`. The game went offline in 2018, and its store refuses every purchase.
 - Back up the save. The game keeps its progress only on the phone, where nothing can copy it. `--debuggable` lets `adb backup` read it.

@@ -4,7 +4,7 @@ and its save readable.
 
 Works on your own copy of the game: pull it from the phone, patch it, install the result.
 Every patched copy gets the touch fixes: the game window covers the display cutout, and the camera follows a finger
-without steps.
+without steps. It also comes back from the home screen without a loading screen after a break of less than 30 minutes.
 """
 
 import argparse
@@ -38,6 +38,21 @@ DRAG = (
 # IAP::Update: the store refuses every purchase now, so grant it as a store receipt did.
 # `bl NmgIAP::PurchaseItem; cmp w0, #5; b.eq` becomes `bl IAP::AcceptPurchase; strb wzr, [x20]; b` (x20: purchase in progress)
 STORE = (0x9E4FC0, bytes.fromhex("20b7f6971f14007180010054"), bytes.fromhex("c008f6979f0200390c000014"))
+# Back from the background, the game shows a loading screen while NinjaInitialisation::SetupScene respawns the ninja into a
+# new routine and fast-forwards it; the graphics context and audio survive without it.
+# NinjaInitialisation::HandleAppEnterForeground: `mov w0, #5; bl GameStateMachine::ChangeState` (the return-to-app state)
+# becomes `bl RESUME_CAVE; nop`. The cave, in a zero-filled gap of .text, keeps that state after 30 minutes away
+# (s_exitTime). Before that it does the two parts a short break needs: QuestData::ResumeQuestPauseTimer on the active
+# profile, and SubScreenXP::ShowBoostIfActive (the background handler cleared the boost icons).
+RESUME_HOOK = (0x90D8D0, bytes.fromhex("a0008052e78af997"), bytes.fromhex("0c7201941f2003d5"))
+RESUME_CAVE = (
+	0x96A100,
+	bytes(80),
+	bytes.fromhex(
+		"fd7bbfa9fd030091c8b300b0080d41f9080140f9080008cb1f211cf18b000054a0008052fd7bc1a8d218f817"
+		"68b300d0087d46f9080140f9880000b4002940f9400000b48fccf797fd7bc1a8ed51f817"
+	),
+)
 FPS = {
 	# fps: (mode, frame limit instruction or None to keep 60)
 	60: (1, None),
@@ -95,6 +110,8 @@ def patch_lib(lib, fps, free_store=False):
 		die(f"{LIB} is not the 1.33.5 build this tool knows (or is patched already)")
 	data = bytearray(lib)
 	patch_bytes(data, *DRAG)
+	patch_bytes(data, *RESUME_HOOK)
+	patch_bytes(data, *RESUME_CAVE)
 	if fps:
 		mode, limit = FPS[fps]
 		patch_bytes(data, MODE[0], MODE[1], struct.pack("<I", mode))

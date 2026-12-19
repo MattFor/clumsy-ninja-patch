@@ -74,7 +74,7 @@ class Library(unittest.TestCase):
 			patch.patch_bytes(bytearray(8), 0, b"\x02\0\0\0", b"\x01\0\0\0")
 
 	def test_code_patches_replace_whole_instructions(self):
-		for offset, old, new in (patch.DRAG, patch.STORE):
+		for offset, old, new in (patch.DRAG, patch.STORE, patch.RESUME_HOOK, patch.RESUME_CAVE):
 			self.assertEqual(len(old), len(new))
 			self.assertEqual(len(old) % 4, 0)
 			self.assertEqual(offset % 4, 0)
