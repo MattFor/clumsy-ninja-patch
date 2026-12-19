@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.0] - 21:48 CET 19-12-2026
 
 ### Added
 
@@ -16,3 +16,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--fps 60` and `--fps 120` lift the limit of 30 frames per second.
 - `--debuggable` lets `adb backup` copy the save.
 - POSIX `install` script.
+
+[1.0.0]: https://github.com/MattFor/clumsy-ninja-patch/releases/tag/v1.0.0
