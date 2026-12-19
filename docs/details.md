@@ -1,0 +1,80 @@
+# Details
+
+Clumsy Ninja for Android went offline-only in 2018. Its sign-in fails and its cloud save does nothing, so the
+progress lives only on the phone. On a current phone the game has three more problems. This page covers each.
+
+Everything here is for build 1.33.5 of `com.naturalmotion.clumsyninja` on a 64-bit ARM phone, with your own copy of
+the game.
+
+## The storage permission screen never goes away
+
+Android 13 and later do not grant the old storage permission from the game's own dialog. Grant it over adb, and
+again after every reinstall:
+
+```sh
+adb shell pm grant --user 0 com.naturalmotion.clumsyninja android.permission.READ_EXTERNAL_STORAGE
+adb shell pm grant --user 0 com.naturalmotion.clumsyninja android.permission.WRITE_EXTERNAL_STORAGE
+```
+
+## The game runs at 30 frames per second
+
+The engine steps at a fixed rate, whatever the display can do. `FrameManager::s_mode` in `libClumsyNinja.so` selects
+it, and the game ships with the slowest value:
+
+| Mode | Step                | Frame limit |
+|------|---------------------|-------------|
+| 2    | fixed 30 Hz         | 30          |
+| 1    | fixed 60 Hz         | 60          |
+| 0    | the real frame time | 60          |
+
+Nothing in the library writes the mode after start-up, so `clumsy-ninja-patch` changes its initial value in your copy
+of the package. `--fps 60` selects mode 1. `--fps 120` selects mode 0 and raises the frame limit to 120.
+
+```sh
+adb shell pm path --user 0 com.naturalmotion.clumsyninja   # prints package:/data/app/…/base.apk
+adb pull /data/app/…/base.apk
+adb pull /sdcard/Android/obb/com.naturalmotion.clumsyninja obb
+clumsy-ninja-patch base.apk patched.apk --fps 60 --debuggable
+```
+
+The tool needs Python 3, a JDK (`keytool`) and the Android build-tools (`zipalign`, `apksigner`) on `PATH` or under
+`ANDROID_HOME`. It checks the library's hash first and refuses any other build. It signs the result with a key of its
+own, kept in `~/.local/share/clumsy-ninja-patch/key.jks`. Keep that file: a later copy must carry the same signature.
+
+Measured on a Galaxy S24 Ultra with Android 17 and a 120 Hz display: 30 frames per second before the patch, 118 with
+`--fps 120`.
+
+> [!WARNING]
+> Mode 0 ties the physics to the real frame time, and the game never shipped with it. Long play at 120 is not tested
+> yet. `--fps 60` is not measured on a device.
+
+## The save cannot be copied
+
+The save is in `/sdcard/Android/data/com.naturalmotion.clumsyninja/files/Documents`. The game creates that folder for
+itself alone: adb, USB file transfer and file managers cannot open it, and the Google Play copy forbids `adb backup`.
+
+`--debuggable` lifts that for the patched copy. Confirm each command on the phone's screen:
+
+```sh
+adb backup -f clumsy-ninja.ab -noapk com.naturalmotion.clumsyninja
+adb restore clumsy-ninja.ab
+```
+
+Backup and restore are checked on Android 11, backup also on Android 17. `run-as` does not reach the folder,
+debuggable or not.
+
+## Install the patched copy
+
+> [!CAUTION]
+> The patched copy has another signature than the Google Play copy, so Android wants the old one removed first. That
+> deletes the progress made so far, and nothing can save it from the Google Play copy.
+
+```sh
+adb uninstall com.naturalmotion.clumsyninja
+adb install --user 0 patched.apk
+adb shell mkdir -p /sdcard/Android/obb/com.naturalmotion.clumsyninja
+adb push obb/. /sdcard/Android/obb/com.naturalmotion.clumsyninja/
+```
+
+Then grant the storage permission as above. Android gives the pushed data file to the game at its first start. To go
+back, remove the patched copy and install the game from Google Play again.

@@ -1,0 +1,63 @@
+import struct
+import unittest
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+TOOL = Path(__file__).resolve().parent.parent / "bin" / "clumsy-ninja-patch"
+loader = SourceFileLoader("clumsy_ninja_patch", str(TOOL))
+spec = spec_from_loader(loader.name, loader)
+assert spec
+patch = module_from_spec(spec)
+loader.exec_module(patch)
+
+HAS_CODE, LARGE_HEAP = 0x0101000C, 0x0101035A
+
+
+def axml(ids, attrs):
+	"""A binary manifest with a resource map and one element; attrs are (name index, type, data)."""
+	res_map = struct.pack(f"<HHI{len(ids)}I", 0x0180, 8, 8 + 4 * len(ids), *ids)
+	body = b"".join(struct.pack("<IIiHBBI", 0, name, -1, 8, 0, kind, data) for name, kind, data in attrs)
+	ext = struct.pack("<IIHHHHHH", 0xFFFFFFFF, 0, 20, 20, len(attrs), 0, 0, 0)
+	element = struct.pack("<HHIII", 0x0102, 16, 16 + len(ext) + len(body), 1, 0xFFFFFFFF) + ext + body
+	chunks = res_map + element
+	return struct.pack("<HHI", 0x0003, 8, 8 + len(chunks)) + chunks
+
+
+class Manifest(unittest.TestCase):
+	def test_allow_backup_becomes_debuggable(self):
+		ids = [HAS_CODE, patch.ATTR_ALLOW_BACKUP, LARGE_HEAP]
+		src = axml(ids, [(0, 0x12, 0xFFFFFFFF), (1, 0x12, 0), (2, 0x12, 0xFFFFFFFF)])
+		out = patch.patch_manifest(src)
+		self.assertEqual(len(out), len(src))
+		self.assertEqual(struct.unpack_from("<3I", out, 16), (HAS_CODE, patch.ATTR_DEBUGGABLE, LARGE_HEAP))
+		value = 8 + 20 + 16 + 20 + 20 + 12  # typed value of the second attribute
+		self.assertEqual(struct.unpack_from("<HBBI", out, value), (8, 0, 0x12, 0xFFFFFFFF))
+
+	def test_refuses_a_manifest_without_allow_backup(self):
+		with self.assertRaises(SystemExit):
+			patch.patch_manifest(axml([HAS_CODE, LARGE_HEAP], [(0, 0x12, 0xFFFFFFFF)]))
+
+	def test_refuses_a_debuggable_manifest(self):
+		ids = [HAS_CODE, patch.ATTR_DEBUGGABLE, patch.ATTR_ALLOW_BACKUP]
+		with self.assertRaises(SystemExit):
+			patch.patch_manifest(axml(ids, [(2, 0x12, 0)]))
+
+
+class Library(unittest.TestCase):
+	def test_refuses_an_unknown_library(self):
+		with self.assertRaises(SystemExit):
+			patch.patch_lib(b"\0" * 64, 60)
+
+	def test_refuses_unexpected_bytes(self):
+		with self.assertRaises(SystemExit):
+			patch.patch_bytes(bytearray(8), 0, b"\x02\0\0\0", b"\x01\0\0\0")
+
+	def test_replaces_expected_bytes(self):
+		data = bytearray(b"\x02\0\0\0rest")
+		patch.patch_bytes(data, 0, b"\x02\0\0\0", b"\x01\0\0\0")
+		self.assertEqual(bytes(data), b"\x01\0\0\0rest")
+
+
+if __name__ == "__main__":
+	unittest.main()

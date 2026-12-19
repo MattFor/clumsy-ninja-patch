@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""clumsy-ninja-patch: lift the 30 fps limit of Clumsy Ninja 1.33.5 for Android and make its save readable.
+
+Works on your own copy of the game: pull it from the phone, patch it, install the result.
+"""
+
+import argparse
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+LIB = "lib/arm64-v8a/libClumsyNinja.so"
+# the offsets below belong to this build of the library and to no other
+LIB_SHA256 = "c0bbaf34b33adbe5aa121b98792ac4346f8ee7a4b9ee2cca315c34fbd333f6d1"
+# FrameManager::s_mode: 2 = fixed 30 Hz (shipped), 1 = fixed 60 Hz, 0 = real frame time
+MODE = (0x1FDB15C, struct.pack("<I", 2))
+# FrameManager::Update, the frame limit for modes 0 and 1: `orr w9, wzr, #60`
+LIMIT = (0x8F4184, bytes.fromhex("e90f1e32"))
+FPS = {
+	# fps: (mode, frame limit instruction or None to keep 60)
+	60: (1, None),
+	120: (0, bytes.fromhex("090f8052")),  # mov w9, #120
+}
+
+ATTR_ALLOW_BACKUP = 0x01010280
+ATTR_DEBUGGABLE = 0x0101000F
+SIGNATURE_FILES = (".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF")
+
+
+def die(msg):
+	sys.exit(f"clumsy-ninja-patch: {msg}")
+
+
+def patch_bytes(data, offset, old, new):
+	if data[offset : offset + len(old)] != old:
+		die(f"unexpected bytes at {offset:#x}: not the library this tool knows")
+	data[offset : offset + len(old)] = new
+
+
+def patch_lib(lib, fps):
+	if hashlib.sha256(lib).hexdigest() != LIB_SHA256:
+		die(f"{LIB} is not the 1.33.5 build this tool knows (or is patched already)")
+	mode, limit = FPS[fps]
+	data = bytearray(lib)
+	patch_bytes(data, MODE[0], MODE[1], struct.pack("<I", mode))
+	if limit:
+		patch_bytes(data, LIMIT[0], LIMIT[1], limit)
+	return bytes(data)
+
+
+def patch_manifest(axml):
+	"""Turn android:allowBackup="false" into android:debuggable="true".
+
+	The system reads an attribute by the resource id in the resource map, not by its name string.
+	debuggable (…000f) sorts where allowBackup stood in <application>, between hasCode and largeHeap,
+	so the attribute order stays valid. With allowBackup gone, its default (true) applies.
+	"""
+	data = bytearray(axml)
+	pos, name_index, done = 8, None, False
+	while pos < len(data):
+		kind, header, size = struct.unpack_from("<HHI", data, pos)
+		if kind == 0x0180:  # resource map
+			ids = struct.unpack_from(f"<{(size - header) // 4}I", data, pos + header)
+			if ATTR_DEBUGGABLE in ids or ATTR_ALLOW_BACKUP not in ids:
+				die("the manifest has no allowBackup attribute to turn into debuggable")
+			name_index = ids.index(ATTR_ALLOW_BACKUP)
+			struct.pack_into("<I", data, pos + header + 4 * name_index, ATTR_DEBUGGABLE)
+		elif kind == 0x0102 and name_index is not None:  # start of an element
+			start, attr_size, count = struct.unpack_from("<HHH", data, pos + header + 8)
+			for i in range(count):
+				attr = pos + header + start + i * attr_size
+				if struct.unpack_from("<I", data, attr + 4)[0] == name_index:
+					# typed value: size 8, res0, type 0x12 (boolean), data
+					struct.pack_into("<HBBI", data, attr + 12, 8, 0, 0x12, 0xFFFFFFFF)
+					done = True
+		pos += size
+	if not done:
+		die("allowBackup attribute not found in the manifest")
+	return bytes(data)
+
+
+def build_tool(name):
+	found = shutil.which(name)
+	if found:
+		return found
+	for root in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")):
+		if root:
+			tools = sorted(Path(root).glob(f"build-tools/*/{name}"))
+			if tools:
+				return str(tools[-1])
+	die(f"{name} not found: put Android build-tools on PATH or set ANDROID_HOME")
+
+
+def main():
+	p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+	p.add_argument("apk", type=Path, help="the game's base.apk, as pulled from the phone")
+	p.add_argument("out", type=Path, help="the patched, signed APK to write")
+	p.add_argument("--fps", type=int, choices=sorted(FPS), help="frame rate limit (shipped: 30)")
+	p.add_argument("--debuggable", action="store_true", help="let adb backup copy the save")
+	p.add_argument(
+		"--keystore",
+		type=Path,
+		default=Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "clumsy-ninja-patch/key.jks",
+		help="signing key, made on first use; keep it: an update must carry the same signature",
+	)
+	args = p.parse_args()
+	if not args.fps and not args.debuggable:
+		p.error("nothing to do: give --fps, --debuggable or both")
+	zipalign, apksigner = build_tool("zipalign"), build_tool("apksigner")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		unsigned, aligned = Path(tmp) / "unsigned.apk", Path(tmp) / "aligned.apk"
+		with zipfile.ZipFile(args.apk) as src, zipfile.ZipFile(unsigned, "w") as dst:
+			if LIB not in src.namelist():
+				die(f"{args.apk} has no {LIB}")
+			for item in src.infolist():
+				if item.filename.startswith("META-INF/") and item.filename.endswith(SIGNATURE_FILES):
+					continue
+				data = src.read(item)
+				if item.filename == LIB and args.fps:
+					data = patch_lib(data, args.fps)
+				elif item.filename == "AndroidManifest.xml" and args.debuggable:
+					data = patch_manifest(data)
+				dst.writestr(item, data, compress_type=item.compress_type)
+		subprocess.run([zipalign, "-p", "-f", "4", unsigned, aligned], check=True)
+
+		if not args.keystore.exists():
+			args.keystore.parent.mkdir(parents=True, exist_ok=True)
+			key = ["-alias", "patch", "-keyalg", "RSA", "-keysize", "2048", "-validity", "36500"]
+			secret = ["-storepass", "android", "-keypass", "android", "-dname", "CN=clumsy-ninja-patch"]
+			subprocess.run(
+				["keytool", "-genkeypair", "-keystore", args.keystore, *key, *secret], check=True, capture_output=True
+			)
+		subprocess.run(
+			[apksigner, "sign", "--ks", args.keystore, "--ks-pass", "pass:android", "--out", args.out, aligned],
+			check=True,
+		)
+	print(f"wrote {args.out}")
+
+
+if __name__ == "__main__":
+	main()
