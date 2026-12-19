@@ -1,7 +1,7 @@
 # Details
 
 Clumsy Ninja for Android went offline-only in 2018. Its sign-in fails and its cloud save does nothing, so the
-progress lives only on the phone. On a current phone the game has three more problems. This page covers each.
+progress lives only on the phone. On a current phone the game has four more problems. This page covers each.
 
 Everything here is for build 1.33.5 of `com.naturalmotion.clumsyninja` on a 64-bit ARM phone, with your own copy of
 the game.
@@ -15,6 +15,22 @@ again after every reinstall:
 adb shell pm grant --user 0 com.naturalmotion.clumsyninja android.permission.READ_EXTERNAL_STORAGE
 adb shell pm grant --user 0 com.naturalmotion.clumsyninja android.permission.WRITE_EXTERNAL_STORAGE
 ```
+
+## A touch lands above the finger
+
+The game draws for the whole display. On a phone with a camera cutout, Android keeps a full-screen window below the
+cutout. So the picture is squeezed into the smaller window, and the touch position is not. The error grows towards
+the bottom of the screen.
+
+On a Galaxy S24 Ultra the picture is 3120 pixels high and the window was 2991. A touch near the bottom landed 124
+pixels above the finger.
+
+Every patched copy has the fix: the game window covers the cutout, so the picture and the touch match. The patch adds
+one small class as `classes2.dex` and names it as the application class in the manifest. The class sets the cutout
+mode of the game window to `shortEdges`. Its source is in `src/`.
+
+Checked on that phone with Android 17: the window is 3120 pixels high and the picture is shown at its own size.
+`clumsy-ninja-patch base.apk patched.apk` with no option makes a copy that has only this fix.
 
 ## The game runs at 30 frames per second
 
@@ -60,6 +76,9 @@ adb backup -f clumsy-ninja.ab -noapk com.naturalmotion.clumsyninja
 adb restore clumsy-ninja.ab
 ```
 
+Start the game and leave it with the Home key before a backup. Android skips an app that was force-stopped, and the
+archive is then only 47 bytes.
+
 Backup and restore are checked on Android 11, backup also on Android 17. `run-as` does not reach the folder,
 debuggable or not.
 
@@ -78,3 +97,6 @@ adb push obb/. /sdcard/Android/obb/com.naturalmotion.clumsyninja/
 
 Then grant the storage permission as above. Android gives the pushed data file to the game at its first start. To go
 back, remove the patched copy and install the game from Google Play again.
+
+A later patched copy that has the same signing key installs over the first one, and the progress stays:
+`adb install -r --user 0 patched.apk`.

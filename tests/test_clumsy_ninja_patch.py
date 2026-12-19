@@ -1,3 +1,4 @@
+import base64
 import struct
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -42,6 +43,25 @@ class Manifest(unittest.TestCase):
 		ids = [HAS_CODE, patch.ATTR_DEBUGGABLE, patch.ATTR_ALLOW_BACKUP]
 		with self.assertRaises(SystemExit):
 			patch.patch_manifest(axml(ids, [(2, 0x12, 0)]))
+
+
+class Cutout(unittest.TestCase):
+	def test_application_class_is_replaced_in_place(self):
+		old, new = (name.encode("utf-16-le") for name in patch.APP_CLASS)
+		out = patch.patch_app_class(b"head" + old + b"tail")
+		self.assertEqual(out, b"head" + new + b"tail")
+		self.assertEqual(len(old), len(new))
+
+	def test_refuses_a_manifest_with_another_application_class(self):
+		with self.assertRaises(SystemExit):
+			patch.patch_app_class("some.other.Application".encode("utf-16-le"))
+
+	def test_dex_holds_the_class_the_manifest_names(self):
+		dex = base64.b64decode("".join(patch.CUTOUT_DEX))
+		self.assertEqual(dex[:4], b"dex\n")
+		self.assertEqual(struct.unpack_from("<I", dex, 32)[0], len(dex))  # file size in the header
+		self.assertIn(("L" + patch.APP_CLASS[1].replace(".", "/") + ";").encode(), dex)
+		self.assertIn(b"layoutInDisplayCutoutMode", dex)
 
 
 class Library(unittest.TestCase):

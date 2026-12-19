@@ -3,12 +3,13 @@
 [![CI](https://github.com/MattFor/clumsy-ninja-patch/actions/workflows/ci.yml/badge.svg)](https://github.com/MattFor/clumsy-ninja-patch/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Patches your own copy of Clumsy Ninja for Android to run at 60 or 120 frames per second and to allow a save backup.
+Patches your own copy of Clumsy Ninja for Android: a touch fix for phones with a camera cutout, 60 or 120 frames per second, and a save backup.
 
 ![Clumsy Ninja on an Android phone: the ninja in the dojo, above the first list of tasks](docs/images/clumsy-ninja-patch.png)
 
 ## Features
 
+- Fix the touch offset on a phone with a camera cutout. Without the patch a touch lands above the finger, more so near the bottom.
 - Lift the limit of 30 frames per second. `--fps 60` and `--fps 120` change the fixed step of the engine in your copy of the package.
 - Back up the save. The game keeps its progress only on the phone, where nothing can copy it. `--debuggable` lets `adb backup` read it.
 - The tool refuses every other build of the game. It compares the hash of the game library before it changes a byte.

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""clumsy-ninja-patch: lift the 30 fps limit of Clumsy Ninja 1.33.5 for Android and make its save readable.
+"""clumsy-ninja-patch: fix the touch offset of Clumsy Ninja 1.33.5 for Android, lift its 30 fps limit, make its save readable.
 
 Works on your own copy of the game: pull it from the phone, patch it, install the result.
+Every patched copy gets the touch fix: the game window covers the display cutout.
 """
 
 import argparse
+import base64
 import hashlib
 import os
 import shutil
@@ -30,6 +32,37 @@ FPS = {
 
 ATTR_ALLOW_BACKUP = 0x01010280
 ATTR_DEBUGGABLE = 0x0101000F
+# The application class does nothing on Android 5 and later, so a class of the patch can stand in for it.
+# The names have the same length: the manifest keeps its size.
+APP_CLASS = ("android.support.multidex.MultiDexApplication", "clumsyninjapatch.CutoutFullScreenApplication")
+# classes2.dex with that class, built from src/clumsyninjapatch/CutoutFullScreenApplication.java
+CUTOUT_DEX = (
+	"ZGV4CjAzNQCrTXFzQPWW2n9exOqaD6TTtpu3Ue3KKvUcBwAAcAAAAHhWNBIAAAAAAAAAAHwGAAAfAAAAcAAAAAsAAADsAAAABwAA"
+	"ABgBAAACAAAAbAEAAA8AAAB8AQAAAQAAAPQBAAAIBQAAFAIAAD4DAABGAwAAaAMAAGsDAABuAwAAhgMAALwDAADXAwAA9QMAABEE"
+	"AAAmBAAAPQQAAGgEAACYBAAAoQQAAKQEAACoBAAArQQAALwEAADHBAAA4gQAAPUEAAAKBQAAHAUAAC8FAABMBQAAXwUAAHIFAAB8"
+	"BQAAoAUAAK8FAAACAAAABAAAAAUAAAAGAAAABwAAAAgAAAAJAAAACgAAAAsAAAAMAAAADgAAAAMAAAAHAAAAAAAAAAMAAAAIAAAA"
+	"AAAAAA4AAAAKAAAAAAAAAA8AAAAKAAAAKAMAABAAAAAKAAAAMAMAAA8AAAAKAAAAIAMAAA8AAAAKAAAAOAMAAAUAAAANAAAACAAA"
+	"ABMAAAABAAAAEgAAAAMAAgAAAAAAAwACABsAAAAHAAEAEQAAAAcABgAdAAAACQACAAAAAAAJAAQAFAAAAAkAAwAVAAAACQADABYA"
+	"AAAJAAMAFwAAAAkABAAYAAAACQADABkAAAAJAAMAGgAAAAkAAgAbAAAACQAFABwAAAAJAAAAAQAAAAMAAAAgAwAAAQAAAAAAAABQ"
+	"BgAAAAAAAAEAAQABAAAADgMAAAQAAABwEAEAAAAOAAQAAwACAAAAEgMAAB0AAABgAwAAEwAcADQDGAAgIwQAOAMUAG4QAAACAAwD"
+	"bhADAAMADAMSEFkwAQBuEAAAAgAMAm4gBAAyAA4AAAACAAIAAAAAAAAAAAABAAAADgAAAAIAAgAAAAAAAAAAAAEAAAAOAAAAAgAC"
+	"AAAAAAAAAAAAAQAAAA4AAAADAAMAAAAAAAAAAAABAAAADgAAAAIAAgAAAAAAAAAAAAEAAAAOAAAAAgACAAAAAAAAAAAAAQAAAA4A"
+	"AAABAAEAAgAAABsDAAAHAAAAbxACAAAAbiAOAAAADgARAA4AGgIAAA6lli0AFAAOPAABAAAAAgAAAAEAAAABAAAAAgAAAAEABgAB"
+	"AAAACAAGPGluaXQ+ACBDdXRvdXRGdWxsU2NyZWVuQXBwbGljYXRpb24uamF2YQABSQABTAAWTGFuZHJvaWQvYXBwL0FjdGl2aXR5"
+	"OwA0TGFuZHJvaWQvYXBwL0FwcGxpY2F0aW9uJEFjdGl2aXR5TGlmZWN5Y2xlQ2FsbGJhY2tzOwAZTGFuZHJvaWQvYXBwL0FwcGxp"
+	"Y2F0aW9uOwAcTGFuZHJvaWQvYXBwL05hdGl2ZUFjdGl2aXR5OwAaTGFuZHJvaWQvb3MvQnVpbGQkVkVSU0lPTjsAE0xhbmRyb2lk"
+	"L29zL0J1bmRsZTsAFUxhbmRyb2lkL3ZpZXcvV2luZG93OwApTGFuZHJvaWQvdmlldy9XaW5kb3dNYW5hZ2VyJExheW91dFBhcmFt"
+	"czsALkxjbHVtc3luaW5qYXBhdGNoL0N1dG91dEZ1bGxTY3JlZW5BcHBsaWNhdGlvbjsAB1NES19JTlQAAVYAAlZMAANWTEwADWdl"
+	"dEF0dHJpYnV0ZXMACWdldFdpbmRvdwAZbGF5b3V0SW5EaXNwbGF5Q3V0b3V0TW9kZQARb25BY3Rpdml0eUNyZWF0ZWQAE29uQWN0"
+	"aXZpdHlEZXN0cm95ZWQAEG9uQWN0aXZpdHlQYXVzZWQAEW9uQWN0aXZpdHlSZXN1bWVkABtvbkFjdGl2aXR5U2F2ZUluc3RhbmNl"
+	"U3RhdGUAEW9uQWN0aXZpdHlTdGFydGVkABFvbkFjdGl2aXR5U3RvcHBlZAAIb25DcmVhdGUAInJlZ2lzdGVyQWN0aXZpdHlMaWZl"
+	"Y3ljbGVDYWxsYmFja3MADXNldEF0dHJpYnV0ZXMAngF+fkQ4eyJiYWNrZW5kIjoiZGV4IiwiY29tcGlsYXRpb24tbW9kZSI6InJl"
+	"bGVhc2UiLCJoYXMtY2hlY2tzdW1zIjpmYWxzZSwibWluLWFwaSI6MjEsInNoYS0xIjoiMDg0YTg5MTI2YWUwNTk2YzU5OTE0M2Rm"
+	"NTdhNjU0NjQ2YWYyODMxMyIsInZlcnNpb24iOiI5LjIuNC1kZXYifQAAAAEIBYGABJQEBgGsBAEB+AQBAYwFAQGgBQEBtAUBAcgF"
+	"AQHcBQEB8AUAAA0AAAAAAAAAAQAAAAAAAAABAAAAHwAAAHAAAAACAAAACwAAAOwAAAADAAAABwAAABgBAAAEAAAAAgAAAGwBAAAF"
+	"AAAADwAAAHwBAAAGAAAAAQAAAPQBAAABIAAACQAAABQCAAADIAAAAwAAAA4DAAABEAAABAAAACADAAACIAAAHwAAAD4DAAAAIAAA"
+	"AQAAAFAGAAAAEAAAAQAAAHwGAAA="
+)
 SIGNATURE_FILES = (".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF")
 
 
@@ -85,6 +118,14 @@ def patch_manifest(axml):
 	return bytes(data)
 
 
+def patch_app_class(axml):
+	"""Name the application class of the patch. It lets the game window cover the display cutout."""
+	old, new = (name.encode("utf-16-le") for name in APP_CLASS)
+	if axml.count(old) != 1:
+		die("the manifest does not name the application class this tool knows")
+	return axml.replace(old, new)
+
+
 def build_tool(name):
 	found = shutil.which(name)
 	if found:
@@ -101,7 +142,7 @@ def main():
 	p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	p.add_argument("apk", type=Path, help="the game's base.apk, as pulled from the phone")
 	p.add_argument("out", type=Path, help="the patched, signed APK to write")
-	p.add_argument("--fps", type=int, choices=sorted(FPS), help="frame rate limit (shipped: 30)")
+	p.add_argument("--fps", type=int, choices=sorted(FPS), help="frame rate limit (shipped: 30, kept without this)")
 	p.add_argument("--debuggable", action="store_true", help="let adb backup copy the save")
 	p.add_argument(
 		"--keystore",
@@ -110,8 +151,6 @@ def main():
 		help="signing key, made on first use; keep it: an update must carry the same signature",
 	)
 	args = p.parse_args()
-	if not args.fps and not args.debuggable:
-		p.error("nothing to do: give --fps, --debuggable or both")
 	zipalign, apksigner = build_tool("zipalign"), build_tool("apksigner")
 
 	with tempfile.TemporaryDirectory() as tmp:
@@ -119,15 +158,20 @@ def main():
 		with zipfile.ZipFile(args.apk) as src, zipfile.ZipFile(unsigned, "w") as dst:
 			if LIB not in src.namelist():
 				die(f"{args.apk} has no {LIB}")
+			if "classes2.dex" in src.namelist():
+				die(f"{args.apk} has a classes2.dex: not the package this tool knows (or is patched already)")
 			for item in src.infolist():
 				if item.filename.startswith("META-INF/") and item.filename.endswith(SIGNATURE_FILES):
 					continue
 				data = src.read(item)
 				if item.filename == LIB and args.fps:
 					data = patch_lib(data, args.fps)
-				elif item.filename == "AndroidManifest.xml" and args.debuggable:
-					data = patch_manifest(data)
+				elif item.filename == "AndroidManifest.xml":
+					data = patch_app_class(data)
+					if args.debuggable:
+						data = patch_manifest(data)
 				dst.writestr(item, data, compress_type=item.compress_type)
+			dst.writestr("classes2.dex", base64.b64decode("".join(CUTOUT_DEX)), compress_type=zipfile.ZIP_DEFLATED)
 		subprocess.run([zipalign, "-p", "-f", "4", unsigned, aligned], check=True)
 
 		if not args.keystore.exists():
