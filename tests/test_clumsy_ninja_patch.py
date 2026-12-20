@@ -1,4 +1,5 @@
 import base64
+import itertools
 import struct
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -73,11 +74,28 @@ class Library(unittest.TestCase):
 		with self.assertRaises(SystemExit):
 			patch.patch_bytes(bytearray(8), 0, b"\x02\0\0\0", b"\x01\0\0\0")
 
+	CODE = (
+		"DRAG",
+		"STORE",
+		"RESUME_HOOK",
+		"RESUME_CAVE",
+		"LOADING_HOOK",
+		"LOADING_CAVE",
+		"WAKE_HOOK",
+		"WAKE_CAVE",
+		"DRAIN",
+	)
+
 	def test_code_patches_replace_whole_instructions(self):
-		for offset, old, new in (patch.DRAG, patch.STORE, patch.RESUME_HOOK, patch.RESUME_CAVE):
+		for offset, old, new in (getattr(patch, name) for name in self.CODE):
 			self.assertEqual(len(old), len(new))
 			self.assertEqual(len(old) % 4, 0)
 			self.assertEqual(offset % 4, 0)
+
+	def test_code_patches_do_not_overlap(self):
+		spans = sorted((offset, offset + len(old)) for offset, old, _ in (getattr(patch, name) for name in self.CODE))
+		for (_, end), (start, _) in itertools.pairwise(spans):
+			self.assertLessEqual(end, start)
 
 	def test_replaces_expected_bytes(self):
 		data = bytearray(b"\x02\0\0\0rest")

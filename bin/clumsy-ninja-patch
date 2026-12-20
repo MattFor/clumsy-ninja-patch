@@ -4,7 +4,8 @@ and its save readable.
 
 Works on your own copy of the game: pull it from the phone, patch it, install the result.
 Every patched copy gets the touch fixes: the game window covers the display cutout, and the camera follows a finger
-without steps. It also comes back from the home screen without a loading screen after a break of less than 30 minutes.
+without steps. It also comes back from the home screen without a loading screen after a break of less than 30 minutes,
+and starts in about 3 seconds instead of up to a minute.
 """
 
 import argparse
@@ -53,6 +54,30 @@ RESUME_CAVE = (
 		"68b300d0087d46f9080140f9880000b4002940f9400000b48fccf797fd7bc1a8ed51f817"
 	),
 )
+# The main loop draws each frame inside the graphics lock and sleeps outside it only to keep the frame limit. Above 30 fps
+# the loading screen holds that lock nearly all the time, and the loading thread, which needs it for every texture,
+# waits: a cold start took 57 s instead of 7 s. NmgAppStartUpRuntime::Internal_FrameLimitWait: `ldr w9, [x20, #0xf0]`
+# (the frame limit) becomes `bl LOADING_CAVE`. The cave, after RESUME_CAVE, returns 30 while the update function of
+# GameStateMachine::s_currentState is that of GameStateInitialising, GameStateReturnToApp or GameStateDeinitialising.
+LOADING_HOOK = (0x15FACBC, bytes.fromhex("89f240b9"), bytes.fromhex("29bdcd97"))
+LOADING_CAVE = (
+	0x96A160,
+	bytes(72),
+	bytes.fromhex(
+		"89f240b970b800b0113240b93f1a0071a201005410c20191105a71f8b17aff101f0211ebe0000054317a00101f0211eb800000545128ff10"
+		"1f0211eb41000054c9038052c0035fd6"
+	),
+)
+# While the activity has no window or focus, NmgNativeActivity::Update drains the looper and then sleeps 0.5 s, so each
+# step of a start (window, resume, focus) waits for that sleep: about 2 s of black before the logo.
+# `bl usleep` (500000 µs) becomes `bl WAKE_CAVE`, which blocks in ALooper_pollAll for the same 500 ms at most but returns
+# when the next event arrives; the next Update handles it.
+WAKE_HOOK = (0x1832BBC, bytes.fromhex("e13ebd97"), bytes.fromhex("7dddc497"))
+WAKE_CAVE = (0x96A1B0, bytes(20), bytes.fromhex("803e8052e1031faae2031faae3031faa4854f817"))
+# While paused, NmgNativeActivity::PollOSLooper waits up to 1 s for an event, and after each event waits the full second
+# again: it returns only after a quiet second, another second of black at each start. The poll after an event
+# (`mov w0, w19`: the timeout) becomes `mov w0, wzr`: wait for the first event, then take the rest without waiting.
+DRAIN = (0x1832D78, bytes.fromhex("e003132a"), bytes.fromhex("e0031f2a"))
 FPS = {
 	# fps: (mode, frame limit instruction or None to keep 60)
 	60: (1, None),
@@ -112,11 +137,16 @@ def patch_lib(lib, fps, free_store=False):
 	patch_bytes(data, *DRAG)
 	patch_bytes(data, *RESUME_HOOK)
 	patch_bytes(data, *RESUME_CAVE)
+	patch_bytes(data, *WAKE_HOOK)
+	patch_bytes(data, *WAKE_CAVE)
+	patch_bytes(data, *DRAIN)
 	if fps:
 		mode, limit = FPS[fps]
 		patch_bytes(data, MODE[0], MODE[1], struct.pack("<I", mode))
 		if limit:
 			patch_bytes(data, LIMIT[0], LIMIT[1], limit)
+		patch_bytes(data, *LOADING_HOOK)
+		patch_bytes(data, *LOADING_CAVE)
 	if free_store:
 		patch_bytes(data, *STORE)
 	return bytes(data)

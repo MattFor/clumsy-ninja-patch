@@ -52,6 +52,24 @@ Every patched copy skips that step after a break of less than 30 minutes. The ni
 an open store or window stays open. The quest pause timer and the XP boost icon come back as before. After 30 minutes or
 more, the game shows the loading screen and a new activity as before.
 
+## The game takes a minute to start
+
+Measured on a Galaxy S24 Ultra with Android 17 and Battery Saver on, from a tap on the icon to the game: a copy made
+with `--fps 120` took 57 seconds, and a copy at 30 frames per second took 7.
+
+The engine draws each frame inside a lock on the graphics device. It sleeps outside that lock only to keep the frame
+limit. The loading thread needs the same lock for each texture it sends to the graphics chip. Above 30 frames per
+second, the loading screen holds the lock nearly all the time, and the loading thread waits.
+
+Before the first frame, the engine waits for Android. Each time the window is not ready, it sleeps half a second.
+While the game is paused, it leaves its event loop only after a full second with no events. That gave about 2 seconds
+of black at each start. A return from another app froze the last frame, then showed a second of black.
+
+Every patched copy draws the loading screen at 30 frames per second, as the game shipped; play keeps the higher rate.
+The engine also wakes up when the next event arrives, not after a fixed wait. A start now takes about 3 seconds on the
+same phone: half a second of black, then the logo and the loading bar. A return from another app shows the game at
+once. Most of the rest is the game unpacking its data.
+
 ## The game runs at 30 frames per second
 
 The engine steps at a fixed rate, whatever the display can do. `FrameManager::s_mode` in `libClumsyNinja.so` selects

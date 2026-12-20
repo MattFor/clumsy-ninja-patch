@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A copy made with `--fps 60` or `--fps 120` took up to a minute to load. It now starts in about 3 seconds.
+- A return to the game no longer freezes the screen and then shows a black screen for a second.
+
+### Changed
+
+- Every patched copy shows the game sooner after a tap on the icon: half a second of black instead of three.
+
 ## [1.1.0] - 23:05 CET 19-12-2026
 
 ### Added
