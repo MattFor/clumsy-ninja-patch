@@ -62,8 +62,8 @@ limit. The loading thread needs the same lock for each texture it sends to the g
 second, the loading screen holds the lock nearly all the time, and the loading thread waits.
 
 Before the first frame, the engine waits for Android. Each time the window is not ready, it sleeps half a second.
-While the game is paused, it leaves its event loop only after a full second with no events. That gave about 2 seconds
-of black at each start. A return from another app froze the last frame, then showed a second of black.
+While the game is paused, it leaves its event loop only after a full second with no events. Together that gave about 3
+seconds of black at each start. A return from another app froze the last frame, then showed a second of black.
 
 Every patched copy draws the loading screen at 30 frames per second, as the game shipped; play keeps the higher rate.
 The engine also wakes up when the next event arrives, not after a fixed wait. A start now takes about 3 seconds on the

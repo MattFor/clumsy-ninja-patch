@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A copy made with `--fps 60` or `--fps 120` took up to a minute to load. It now starts in about 3 seconds.
+- A copy made with `--fps` loaded slowly, up to a minute at 120 frames per second. It now starts in about 3 seconds.
 - A return to the game no longer freezes the screen and then shows a black screen for a second.
 
 ### Changed
