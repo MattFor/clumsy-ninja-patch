@@ -245,7 +245,10 @@ def main():
 			key = ["-alias", "patch", "-keyalg", "RSA", "-keysize", "2048", "-validity", "36500"]
 			secret = ["-storepass", "android", "-keypass", "android", "-dname", "CN=clumsy-ninja-patch"]
 			subprocess.run(
-				["keytool", "-genkeypair", "-keystore", args.keystore, *key, *secret], check=True, capture_output=True
+				["keytool", "-genkeypair", "-keystore", args.keystore, *key, *secret],
+				check=True,
+				capture_output=True,
+				umask=0o077,
 			)
 		subprocess.run(
 			[apksigner, "sign", "--ks", args.keystore, "--ks-pass", "pass:android", "--out", args.out, aligned],
