@@ -5,7 +5,7 @@
 
 Patches your own copy of Clumsy Ninja for Android: touch fixes, 60 or 120 frames per second, a free store and a save backup.
 
-![Clumsy Ninja on an Android phone: the ninja in the dojo, above the first list of tasks](docs/images/clumsy-ninja-patch.png)
+![Clumsy Ninja on an Android phone: the ninja with his name under the level bar, the name editor, the outfits, and the gem store](docs/images/showcase.png)
 
 ## Features
 
