@@ -7,8 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--name-editor` switches on the game's own editor for the ninja's name. The name is under the level bar and on the
+  belt screen.
+- Hold the icon of the game to back up or restore the save. A backup is one zip file and also works on another phone.
+- The settings page of the game shows the release of this tool and a link to `ko-fi.com/mattfor`.
+
+### Fixed
+
+- A new install on Android 13 or later stopped at a question for the storage permission. The game now starts without it.
+- The screen no longer turns off while you watch the ninja.
+- A change to dark mode or a new Bluetooth keyboard no longer restarts the game's window.
+
 ### Changed
 
+- A patched copy needs Android 8 or later. On Android 8 to 10, a saved photo no longer reaches the gallery.
+- A backup no longer needs `--debuggable`.
 - A new signing key is readable by your user alone.
 
 ## [1.2.0] - 02:05 CET 20-12-2026

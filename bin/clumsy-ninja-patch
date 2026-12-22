@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""clumsy-ninja-patch: fix the touch offset of Clumsy Ninja 1.33.5 for Android, lift its 30 fps limit, make its store free
-and its save readable.
+"""clumsy-ninja-patch: fix the touch offset of Clumsy Ninja 1.33.5 for Android, lift its 30 fps limit, make its store
+free, back up its save, and let you name the ninja.
 
 Works on your own copy of the game: pull it from the phone, patch it, install the result.
 Every patched copy gets the touch fixes: the game window covers the display cutout, and the camera follows a finger
 without steps. It also comes back from the home screen without a loading screen after a break of less than 30 minutes,
-and starts in about 3 seconds instead of up to a minute.
+and starts in about 3 seconds instead of up to a minute. The screen stays on while the game is open. The game no longer
+asks for a storage permission. Hold the icon of the game to back up or restore the save. The settings page shows the
+version of this tool.
 """
 
 import argparse
@@ -18,8 +20,11 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
+VERSION = "1.3.0"  # .github/bump-version sets it
+PACKAGE = "com.naturalmotion.clumsyninja"
 LIB = "lib/arm64-v8a/libClumsyNinja.so"
 # the offsets below belong to this build of the library and to no other
 LIB_SHA256 = "c0bbaf34b33adbe5aa121b98792ac4346f8ee7a4b9ee2cca315c34fbd333f6d1"
@@ -78,6 +83,82 @@ WAKE_CAVE = (0x96A1B0, bytes(20), bytes.fromhex("803e8052e1031faae2031faae3031fa
 # again: it returns only after a quiet second, another second of black at each start. The poll after an event
 # (`mov w0, w19`: the timeout) becomes `mov w0, wzr`: wait for the first event, then take the rest without waiting.
 DRAIN = (0x1832D78, bytes.fromhex("e003132a"), bytes.fromhex("e0031f2a"))
+# NmgNativeActivity::ProcessActivityEvent: a new window gets FLAG_KEEP_SCREEN_ON when NmgDevice::GetIdleTimerDisabled
+# says so, but nothing in the game ever turns that on. `tbz w0, #0` becomes `nop`: every window gets the flag.
+SCREEN_ON = (0x1832710, bytes.fromhex("801a0036"), bytes.fromhex("1f2003d5"))
+# A new game asks for the storage permission until it gets it, and Android 13 and later never grant it. The game's own
+# folders need none, and from Android 11 on a new picture in the gallery needs none. NmgPermissions keeps a table: the
+# number of each permission's name and the API level that added it. Below that level it takes the permission as granted.
+# The levels of READ_EXTERNAL_STORAGE (16) and WRITE_EXTERNAL_STORAGE (4) become 255.
+STORAGE = (0x1D106AC, bytes.fromhex("100000000500000004000000"), bytes.fromhex("ff00000005000000ff000000"))
+# The changed screens of --name-editor go into the APK, but NmgAndroidFile::Open looks for a file in the OBB first and in
+# the APK after that. Swap the two: `b.ne obb` becomes `b.ne apk`, and the `cbz x23` after each search (nothing found)
+# goes to the other place or on to plain files. The two files that both packages hold name the same build.
+SEARCH_FIRST = (0x1816734, bytes.fromhex("a1000054"), bytes.fromhex("a1040054"))
+SEARCH_OBB = (0x1816758, bytes.fromhex("970300b4"), bytes.fromhex("17ffffb4"))
+SEARCH_APK = (0x18167E0, bytes.fromhex("d7faffb4"), bytes.fromhex("57fbffb4"))
+# The save has a hash of its text, with letters outside ASCII as \uXXXX. The loader hashes them as UTF-8, finds another
+# hash and starts a new save in place of the old one, so such a letter in the name costs the progress.
+# ScreenCustomisation::Update: `bl Customisation::SetNinjaName` becomes `bl TYPED_CAVE`. The cave, after WAKE_CAVE, keeps
+# the characters from 0x20 to 0x7e of the typed name and then sets it. With none left, the old name stays.
+TYPED_HOOK = (0xA18CD8, bytes.fromhex("b2aaf597"), bytes.fromhex("3e45fd97"))
+TYPED_CAVE = (
+	0x96A1D0,
+	bytes(64),
+	bytes.fromhex(
+		"281040f9e90308aaea0308aa4b154038cb0000346c8100519f7d017182ffff542b150038faffff173f010039290108eb29a400a940000054"
+		"6665f817c0035fd6"
+	),
+)
+# ScreenManager::Activate gives all screens a few functions, such as `_root.TranslateText`. Its last
+# `bl NmgScaleformMovie::RegisterFunction` becomes `bl NAME_CAVE`. The cave, after TYPED_CAVE, makes that call and then
+# adds `_root.GetName`: ScreenCustomisation::SFGetName, but with no answer while the game has no ninja yet.
+NAME_HOOK = (0xA120A0, bytes.fromhex("604bf597"), bytes.fromhex("5c60fd97"))
+NAME_CAVE = (
+	0x96A210,
+	bytes(92),
+	bytes.fromhex(
+		"fd7bbfa9fd03009102ebf797a80240f9001d40f9e10313aa828500f0426c149163000010fd7bc1a8faeaf717c8b300d0085143f9080140f9"
+		"080100b4080d40f9c80000b4080140f9880000b4085146f9480000b430b90214c0035fd6"
+	),
+)
+# The settings page shows the version of the game in a text field. ScreenSettings::SFGetData copies the version of the
+# app for it: `ldr x21, [x24, #0x10]` (the length) and `ldr x10, [x24, #0x20]` (the text) now give EDITION.
+KO_FI = "ko-fi.com/mattfor"
+EDITION = f"1.33.5\nMattFor Edition v{VERSION}\nSupport MattFor's ports: {KO_FI}".encode()
+EDITION_LINK = (0x96A580, bytes(64), f"https://{KO_FI}".encode().ljust(64, b"\0"))
+EDITION_TEXT = (0x96A5C0, bytes(128), EDITION.ljust(128, b"\0"))
+MOV_W21 = 0x52800015 | len(EDITION) << 5
+EDITION_SIZE = (0xA37E00, bytes.fromhex("150b40f9"), struct.pack("<I", MOV_W21))
+EDITION_READ = (0xA37E2C, bytes.fromhex("0a1340f9"), bytes.fromhex("aa3c9910"))  # adr x10, EDITION_TEXT
+# The field has room for one line and nothing on the page opens a link. The last `bl NmgScaleformMovie::RegisterFunction`
+# of ScreenSettings::RegisterFunctions becomes `bl EDITION_CAVE`. The cave, after NAME_CAVE, makes that call and then
+# changes mc_zendesk, the lower part of the page, through its Scaleform value. A clip that is not there is left out:
+#   zone.duplicateMovieClip("mc_support", 1)    a second copy of a clear tap area
+#   txt_internal._y = 165; txt_buildver._y = 198; txt_buildver.autoSize = true
+#   mc_support._y = 294; mc_support._xscale = 180; mc_support._yscale = 100
+#   mc_support.onRelease = a function that gives EDITION_LINK to NmgDevice::LaunchURL, as the privacy link does
+EDITION_HOOK = (0xA37C10, bytes.fromhex("84b4f497"), bytes.fromhex("98c9fc97"))
+EDITION_CAVE = (
+	0x96A270,
+	bytes(760),
+	bytes.fromhex(
+		"fd7bbea9f45701a9fd030091ff0303d1e8eaf7976082009181130010e203009146000094e003009141130070e2c300914200009440020034"
+		"09130010ca008052e08301915b00009400106e1e0900669eaa008052e043029156000094e0c300914b000094e2031faac3110070e4830191"
+		"45008052081d40f900013fd6e0c3009151000094340d0010d50080528102407988fbff100101018be0030091e2c3009126000094c0010034"
+		"8a0640b9890640f9e08301913f000094e0c3009134000094e403062a82064079c3f9ff106200028be3830191081940f900013fd6e0c30091"
+		"3900009494420091b506007101fdff54e0030091210d0010e2c300910f000094c0000034600240f9e1c30091020f0010a3060010cb51f897"
+		"e0c300912a000094e003009128000094bf030091f45741a9fd7bc2a8c0035fd6e0e7076f4000803d5f7c01a95f7c02a908604039c8013036"
+		"fd7bbea9e20b00f9e30302aae20301aa0b000094e403062a081540f900013fd6e20b40f9fd7bc2a84860403900190653c0035fd6e0031f2a"
+		"c0035fd606604039e7118052c600070adf280071e6179f1a011040f9000840f9080040f9c0035fd6e0e7076f0000803d1f2801a9097c02a9"
+		"c0035fd608604039e8fd3736e10300aa221040f9200840f9080040f9080d40f900011fd6ff0301d1fd7b03a9fdc3009101090010e0030091"
+		"628ef897e0030091a822f897e01340f9800000b4e807c0394800f837bf1ef897fd7b43a9ff030191c0035fd61f2003d5b602d00205000000"
+		"0000000000a06440c302d002050000000000000000c06840c302e3020200000001000000000000009802d002050000000000000000607240"
+		"9802d3020500000000000000008066409802db020500000000000000000059406d635f7a656e6465736b007a6f6e65006d635f737570706f"
+		"7274006475706c69636174654d6f766965436c6970007478745f696e7465726e616c007478745f6275696c64766572005f79005f78736361"
+		"6c65005f797363616c65006175746f53697a65006f6e52656c65617365000000"
+	),
+)
 FPS = {
 	# fps: (mode, frame limit instruction or None to keep 60)
 	60: (1, None),
@@ -86,6 +167,9 @@ FPS = {
 
 ATTR_ALLOW_BACKUP = 0x01010280
 ATTR_DEBUGGABLE = 0x0101000F
+# android:configChanges of the game's activity: keyboardHidden, orientation and screenSize. Android starts the activity
+# again for every other change. Add keyboard, navigation and uiMode (dark mode), for which the game has nothing to do.
+CONFIG_CHANGES = (struct.pack("<HBBI", 8, 0, 0x11, 0x4A0), struct.pack("<HBBI", 8, 0, 0x11, 0x4A0 | 0x250))
 # The application class does nothing on Android 5 and later, so a class of the patch can stand in for it.
 # The names have the same length: the manifest keeps its size.
 APP_CLASS = ("android.support.multidex.MultiDexApplication", "clumsyninjapatch.CutoutFullScreenApplication")
@@ -117,6 +201,238 @@ CUTOUT_DEX = (
 	"AAAADwAAAHwBAAAGAAAAAQAAAPQBAAABIAAACQAAABQCAAADIAAAAwAAAA4DAAABEAAABAAAACADAAACIAAAHwAAAD4DAAAAIAAA"
 	"AQAAAFAGAAAAEAAAAQAAAHwGAAA="
 )
+# With STORAGE in the library, nothing uses these parts of the manifest.
+STORAGE_ACCESS = {
+	"android.permission.READ_EXTERNAL_STORAGE",
+	"android.permission.WRITE_EXTERNAL_STORAGE",
+	"requestLegacyExternalStorage",
+	"preserveLegacyExternalStorage",
+}
+# The save kit adds "Back up save" and "Restore save" to the icon of the game. It needs Android 8, so minSdkVersion goes
+# from 14 to 26. Its parts for <application>, with the attributes in the order of their ids, as Android wants them:
+MIN_SDK = (struct.pack("<HBBI", 8, 0, 0x10, 14), struct.pack("<HBBI", 8, 0, 0x10, 26))
+THEME, NAME, PERMISSION = (0x01010000, "theme"), (0x01010003, "name"), (0x01010006, "permission")
+EXPORTED, PROCESS, AFFINITY = (0x01010010, "exported"), (0x01010011, "process"), (0x01010012, "taskAffinity")
+NOT_RECENT, AUTHORITIES = (0x01010017, "excludeFromRecents"), (0x01010018, "authorities")
+INIT_ORDER, CHANGES, VALUE = (0x0101001A, "initOrder"), (0x0101001F, "configChanges"), (0x01010024, "value")
+STRING, NO, YES = 0x03, (0x12, 0), (0x12, 0xFFFFFFFF)
+SAVE_KIT = (
+	# neither saved nor replaced: shaders for the graphics chip of one phone, and the browser data of the legal pages
+	("meta-data", ((NAME, "port.saves.skip"), (VALUE, "external/files/Caches,data/app_webview"))),
+	(
+		"provider",
+		(
+			(NAME, "port.saves.SaveStart"),
+			(EXPORTED, NO),
+			(AUTHORITIES, f"{PACKAGE}.saves.start"),
+			(INIT_ORDER, (0x10, 1000)),
+		),
+	),
+	(
+		"provider",
+		(
+			(NAME, "port.saves.SaveProvider"),
+			(PERMISSION, "android.permission.DUMP"),
+			(EXPORTED, YES),
+			(PROCESS, ":saves"),
+			(AUTHORITIES, f"{PACKAGE}.saves"),
+		),
+	),
+	(
+		"activity",
+		(
+			(THEME, (0x01, 0x01030010)),  # Theme.Translucent.NoTitleBar
+			(NAME, "port.saves.SaveActivity"),
+			(EXPORTED, NO),
+			(PROCESS, ":saves"),
+			(AFFINITY, f"{PACKAGE}.saves"),
+			(NOT_RECENT, YES),
+			(CHANGES, (0x11, 0x40003FF4)),  # all but mcc, mnc, touchscreen and colorMode
+		),
+	),
+)
+# classes3.dex with the save kit, built from src/port/saves/*.java and compressed with zlib:
+#   javac --release 11 -cp "$ANDROID_HOME/platforms/android-36/android.jar" -d out src/port/saves/*.java
+#   d8 --release --min-api 26 --lib "$ANDROID_HOME/platforms/android-36/android.jar" --output out out/port/saves/*.class
+SAVE_KIT_DEX = (
+	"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"
+	"4SOykmdgRtkrLNNe4W8d/4N8EpL6/ilnLK1dHxijXR/UZ58R7Vosz1KV3Cd75GYvLe/neGWfeemmNv1ucNeK4zVRiTLthQ8wIdNe8aXY"
+	"JrAukrMn9iXmxPpyeeUf6xXvmW0YjWlYIUpuyxL+HFC+0Ur6z0Ct0+WUxrdXOj72pDYd57I5Rg9UmTbXmvhScyY7zbz/48GOWIKTl1f6"
+	"lU1H2vR70jw+ta5WWKYVFkaqAG3mfW4jJY85/n/zjcrY1nkqrQKPzjHbU+AZ01Y5PbYIH231+Ezbck1bC+RdWK+8i8rxk0z6THNePEX4"
+	"eXJf5pO77AU0e19dqDk4W943LTD32w+iL/eKX/O/7LGOsR084lo/f5K6Hjp+nY3u50Ou/XyOrCw1MoPD6pgZhFc8oOo83bIalfGETB7v"
+	"DC+vRq9qPNlwZH2yduO1Wr6oxLdoUw21Z3l8XY/OypSQMyOnRbQSzjy5oTytNbSu+CgFcjIh/vys7Cic1nJY091Eudn12V6xkln0nM+n"
+	"Kn88pl60vIV3vug4d784pdnVpzrP3qMmXVtR9mZW2KqxZA71H+XZzzf3PXrcn8a4Xyr68d3Gdfu7jOvAyLiyXrLGG03s8wXSisUV7l4F"
+	"bD0n4/cs4Nk9UvKYXF7do021piZIj9Q0ZrTc48BzOau08kZeX77jfBNLzve55s7mdxiTN8Unhy/t57ffQ0p7tYfE01TS14+IjWRPc6xn"
+	"7Xd51trT9BjfuYYq/8L+ILTlJVr7cOtY+2h6C+8ri/tdZ+lS3LM8OsKVfw6pbdDh1fCS9Wn5enyuhM+fCH5NvIUHZDUGrAepLmdA2pAj"
+	"NvVunDLYSoUzPCtg3yKedLM5+VT+JpPCPnClh3uoc7PlWiW5IfUjx38vuBzzkWnVd4x9sjluo23a8lTIWb0JNW5lW+l1/N1s/f3nsT31"
+	"fxGl5NkToVbm27ZvmX3r0QzPqTmbmr2VH+ET/Xn6Jku0fA5O9KEcfa6bg7Dj/zp6m/R/jtdqTl2OeDGu9AIj4c7PvC8fwyPRaTPAPUd0"
+	"ly3PpFeA3maeBXxe3r+35b1l9sYeE74t79mxJvyrUD/W118U/Vbx+1mPKnpZ0etK9hv7I/527Yfy2dPxl8kpZUA0fK4akG9t5FnsbwS8"
+	"H1NsieFjBC9DrQHlzZx/ai6HFx5Qucech9h7OF+eJ2XuMsra9Xv1jn8C6bvHyebucewt7jbFJ/V95hb2efiTqKtmiPwWx38lnngmzqdk"
+	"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"
+)
 SIGNATURE_FILES = (".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF")
 
 
@@ -130,7 +446,7 @@ def patch_bytes(data, offset, old, new):
 	data[offset : offset + len(old)] = new
 
 
-def patch_lib(lib, fps, free_store=False):
+def patch_lib(lib, fps, free_store=False, name_editor=False):
 	if hashlib.sha256(lib).hexdigest() != LIB_SHA256:
 		die(f"{LIB} is not the 1.33.5 build this tool knows (or is patched already)")
 	data = bytearray(lib)
@@ -140,6 +456,10 @@ def patch_lib(lib, fps, free_store=False):
 	patch_bytes(data, *WAKE_HOOK)
 	patch_bytes(data, *WAKE_CAVE)
 	patch_bytes(data, *DRAIN)
+	patch_bytes(data, *SCREEN_ON)
+	patch_bytes(data, *STORAGE)
+	for patch in (EDITION_LINK, EDITION_TEXT, EDITION_SIZE, EDITION_READ, EDITION_HOOK, EDITION_CAVE):
+		patch_bytes(data, *patch)
 	if fps:
 		mode, limit = FPS[fps]
 		patch_bytes(data, MODE[0], MODE[1], struct.pack("<I", mode))
@@ -149,6 +469,9 @@ def patch_lib(lib, fps, free_store=False):
 		patch_bytes(data, *LOADING_CAVE)
 	if free_store:
 		patch_bytes(data, *STORE)
+	if name_editor:
+		for patch in (SEARCH_FIRST, SEARCH_OBB, SEARCH_APK, NAME_HOOK, NAME_CAVE, TYPED_HOOK, TYPED_CAVE):
+			patch_bytes(data, *patch)
 	return bytes(data)
 
 
@@ -191,6 +514,346 @@ def patch_app_class(axml):
 	return axml.replace(old, new)
 
 
+def patch_config_changes(axml):
+	old, new = CONFIG_CHANGES
+	if axml.count(old) != 1:
+		die("the manifest does not have the configChanges attribute this tool knows")
+	return axml.replace(old, new)
+
+
+def patch_min_sdk(axml):
+	old, new = MIN_SDK
+	if axml.count(old) != 1:
+		die("the manifest does not have the minSdkVersion this tool knows")
+	return axml.replace(old, new)
+
+
+def read_strings(axml):
+	"""Read the string pool of the manifest: its flags, its end, the offsets, the raw texts and the strings."""
+	size, count, styles, flags, start = struct.unpack_from("<IIIII", axml, 12)
+	if styles or flags & 0x100:
+		die("the manifest has a string pool this tool does not know")
+	texts = axml[8 + start : 8 + size]
+	offsets, strings = list(struct.unpack_from(f"<{count}I", axml, 36)), []
+	for at in offsets:
+		length = struct.unpack_from("<H", texts, at)[0]
+		strings.append(texts[at + 2 : at + 2 + 2 * length].decode("utf-16-le"))
+	return flags, 8 + size, offsets, texts, strings
+
+
+def remove_storage_access(axml):
+	"""Drop the attributes that STORAGE_ACCESS names, and each element that has no other attribute."""
+	strings, found = read_strings(axml)[4], set()
+	out, pos = b"", 8
+	while pos < len(axml):
+		kind, _, size = struct.unpack_from("<HHI", axml, pos)
+		chunk = axml[pos : pos + size]
+		pos += size
+		if kind == 0x0102:  # start of an element
+			kept = []
+			for at in range(36, size, 20):
+				name_and_value = struct.unpack_from("<II", chunk, at + 4)
+				words = STORAGE_ACCESS.intersection(strings[i] for i in name_and_value if i < len(strings))
+				found |= words
+				if not words:
+					kept.append(chunk[at : at + 20])
+			if size > 36 and not kept:
+				pos += struct.unpack_from("<I", axml, pos + 4)[0]  # its end
+				continue
+			head = chunk[:4] + struct.pack("<I", 36 + 20 * len(kept)) + chunk[8:28] + struct.pack("<H", len(kept))
+			chunk = head + chunk[30:36] + b"".join(kept)
+		out += chunk
+	if found != STORAGE_ACCESS:
+		die("the manifest does not have the storage permissions this tool knows")
+	return struct.pack("<HHI", 3, 8, 8 + len(out)) + out
+
+
+def add_save_kit(axml):
+	"""Put the parts of the save kit at the end of <application>.
+
+	New strings go to the end of the string pool, so the indexes in use stay valid. The resource map gives each
+	attribute name its id by the same index; zeros fill it up to the new names.
+	"""
+	flags, end, offsets, texts, strings = read_strings(axml)
+	count = len(strings)
+	kind, _, map_size = struct.unpack_from("<HHI", axml, end)
+	if kind != 0x0180:
+		die("the manifest has no resource map")
+	ids = list(struct.unpack_from(f"<{map_size // 4 - 2}I", axml, end + 8))
+
+	def index(text, res_id=0):
+		for i, known in enumerate(strings):
+			if known == text and res_id == (ids[i] if i < len(ids) else 0):
+				return i
+		strings.append(text)
+		if res_id:
+			ids.extend([0] * (len(strings) - 1 - len(ids)) + [res_id])
+		return len(strings) - 1
+
+	namespace, parts = index("http://schemas.android.com/apk/res/android"), b""
+	for tag, attributes in SAVE_KIT:
+		body = b""
+		for (res_id, name), value in attributes:
+			raw = index(value) if isinstance(value, str) else 0xFFFFFFFF
+			typed = (STRING, raw) if isinstance(value, str) else value
+			body += struct.pack("<IIIHBBI", namespace, index(name, res_id), raw, 8, 0, *typed)
+		node = struct.pack("<iiiI", 1, -1, -1, index(tag))
+		parts += struct.pack("<HHI", 0x0102, 16, 36 + len(body)) + node
+		parts += struct.pack("<HHHHHH", 20, 20, len(attributes), 0, 0, 0) + body
+		parts += struct.pack("<HHI", 0x0103, 16, 24) + node
+
+	at = after = end + map_size
+	application = index("application")
+	while struct.unpack_from("<H", axml, at)[0] != 0x0103 or struct.unpack_from("<I", axml, at + 20)[0] != application:
+		at += struct.unpack_from("<I", axml, at + 4)[0]
+	for text in strings[count:]:
+		offsets.append(len(texts))
+		texts += struct.pack("<H", len(text)) + text.encode("utf-16-le") + b"\0\0"
+	texts += bytes(-len(texts) % 4)
+	start = 28 + 4 * len(offsets)
+	out = struct.pack("<HHIIIIII", 1, 28, start + len(texts), len(offsets), 0, flags, start, 0)
+	out += struct.pack(f"<{len(offsets)}I", *offsets) + texts
+	out += struct.pack(f"<HHI{len(ids)}I", 0x0180, 8, 8 + 4 * len(ids), *ids) + axml[after:at] + parts + axml[at:]
+	return struct.pack("<HHI", 3, 8, 8 + len(out)) + out
+
+
+# The screens are Flash movies with ActionScript 2 bytecode. The names below are its instructions.
+GET, SET, LOCAL, MEMBER, SET_MEMBER = b"\x1c", b"\x1d", b"\x3c", b"\x4e", b"\x4f"
+CALL, CALL_METHOD, NEW, NEW_OBJECT, POP = b"\x3d", b"\x52", b"\x40", b"\x43", b"\x17"
+NOT, EQUALS, GREATER, DIVIDE = b"\x12", b"\x49", b"\x67", b"\x0d"
+FUNCTION, FUNCTION2, JUMP, IF = 0x9B, 0x8E, 0x99, 0x9D
+
+
+def push(*values):
+	body = b""
+	for v in values:
+		if isinstance(v, bool):
+			body += b"\5" + bytes([v])
+		else:
+			body += b"\7" + struct.pack("<i", v) if isinstance(v, int) else b"\0" + v.encode() + b"\0"
+	return b"\x96" + struct.pack("<H", len(body)) + body
+
+
+def read(name, *members):
+	return push(name) + GET + b"".join(push(member) + MEMBER for member in members)
+
+
+def unless(condition, body):
+	return condition + struct.pack("<BHh", IF, 2, len(body)) + body
+
+
+def function(body):
+	return struct.pack("<BHBHH", FUNCTION, 5, 0, 0, len(body)) + body
+
+
+def default_name(variable, text):
+	"""Put text in the variable when no name was chosen: it is empty, or the name that every new save has."""
+	return unless(read(variable) + push("Ninja!") + EQUALS + NOT, push(variable, "") + SET) + unless(
+		read(variable), push(variable, text) + SET
+	)
+
+
+def fade(clip, alpha, ease):
+	"""Bring the clip to this opacity in one second, with the function that the game's own scripts use."""
+	ease = read("mx", "transitions", "easing", "Strong", ease)
+	return ease + push("_alpha", alpha, 1) + NEW_OBJECT + push(1, 3) + clip + push("tweenTo") + CALL_METHOD + POP
+
+
+GET_NAME = push("ninjaName", 0) + read("_root") + push("GetName") + CALL_METHOD
+BELT_NAME = read("playerPanel", "mc_content", "txt_name")
+LEVEL_NAME = read("mc_experience", "bg", "mc_ninjaName")
+LEVEL_NAME_TEXT = read("mc_experience", "bg", "mc_ninjaName", "mc_texts", "txt_title")
+LEVEL_NAME_NUMBER = read("mc_experience", "bg", "mc_ninjaName", "mc_texts", "txt_level")
+# The three screens of --name-editor: file, SHA-256, offset of the script's tag, and the edits as (start, end, new code).
+SCREENS = (
+	(
+		"Media/UI/Canvas/customisation/customisation.gfx",
+		"c6516442c851c6e18edd7e64cc57e3570d585f6bab3edcdb9720fdd15ed6ccd1",
+		0x579,
+		(
+			# The title and its edit button wait above the top edge, and nothing calls ShowMe to let them in. Init reads
+			# the name, replaces it with the screen's title and hides the button. Call ShowMe, keep the name, and let the
+			# button call the editor as the game's other buttons do: sound, `clicked` animation, action. The game sends
+			# the typed name to the movie it loaded last, which is another one, so look for a new name in each frame.
+			(
+				0x904,
+				0x967,
+				push(0, "ShowMe")
+				+ CALL
+				+ POP
+				+ GET_NAME
+				+ SET
+				+ read("mc_name", "btn_edit")
+				+ push("onRelease")
+				+ function(
+					push("PrimaryButton", 1, "PlaySound")
+					+ CALL
+					+ POP
+					+ push("clicked", 1)
+					+ read("this")
+					+ push("gotoAndPlay")
+					+ CALL_METHOD
+					+ POP
+					+ push(0)
+					+ read("codeobj")
+					+ push("EditName")
+					+ CALL_METHOD
+					+ POP
+					+ read("mc_name")
+					+ push("onEnterFrame")
+					+ function(
+						GET_NAME
+						+ LOCAL
+						+ unless(
+							read("ninjaName") + read("this", "shownName") + EQUALS,
+							read("this")
+							+ push("shownName")
+							+ read("ninjaName")
+							+ SET_MEMBER
+							+ read("ninjaName")
+							+ push(1, "UpdateName")
+							+ CALL
+							+ POP,
+						)
+					)
+					+ SET_MEMBER
+				)
+				+ SET_MEMBER,
+			),
+			# UpdateName, which the game also calls for each typed name: show the title when no name was chosen
+			(0x9B5, 0x9B5, default_name("newName", "TXT_CUSTOMISATION")),
+		),
+	),
+	(
+		"Media/UI/Canvas/belt_progress/belt_progress.gfx",
+		"d9a4be8ba670d7d9965e64fce50f1c4b54ae05f97db0dee13e736cf7155d6b3a",
+		0x4F49,
+		(
+			# CreateMenu: `txt_name.text = "TXT_YOU"`. The field is 129 pixels wide and its font 22 high, room for about 7
+			# letters; a longer name gets a smaller font.
+			(
+				0x8318,
+				0x8335,
+				GET_NAME
+				+ LOCAL
+				+ default_name("ninjaName", "TXT_YOU")
+				+ BELT_NAME
+				+ push("text")
+				+ read("ninjaName")
+				+ SET_MEMBER
+				+ unless(
+					read("ninjaName", "length") + push(7) + GREATER + NOT,
+					push("nameFormat", 0, "TextFormat")
+					+ NEW
+					+ LOCAL
+					+ read("nameFormat")
+					+ push("size", 167)
+					+ read("ninjaName", "length")
+					+ DIVIDE
+					+ SET_MEMBER
+					+ read("nameFormat")
+					+ push(1)
+					+ BELT_NAME
+					+ push("setTextFormat")
+					+ CALL_METHOD
+					+ POP,
+				),
+			),
+		),
+	),
+	(
+		"Media/UI/Canvas/common/xp_menu.gfx",
+		"5bdd71e2bf3001efc4a5a48ebf69b66ad94a656a9289de6cad8de6cc52cdd2ff",
+		0x1A62,
+		(
+			# Init: put a hidden copy of the clip with "LVL" and the level under the level bar
+			(
+				0x42B6,
+				0x42B6,
+				push(1, "mc_ninjaName", 2)
+				+ read("mc_experience", "bg", "mc_level")
+				+ push("duplicateMovieClip")
+				+ CALL_METHOD
+				+ POP
+				+ LEVEL_NAME
+				+ push("_visible", False)
+				+ SET_MEMBER
+				+ LEVEL_NAME
+				+ push("_y", 28)
+				+ SET_MEMBER,
+			),
+			# A tap on the level bar slides the XP numbers to the same place. Hide the name until HideXP takes them away.
+			(0x4506, 0x4506, fade(LEVEL_NAME, 0, "easeOut")),
+			# SetXP, which the game calls each time this screen opens (level 0: no profile yet): show the chosen name
+			(
+				0x4BE7,
+				0x4BE7,
+				unless(
+					read("level") + push(0) + GREATER + NOT,
+					GET_NAME
+					+ LOCAL
+					+ default_name("ninjaName", "")
+					+ LEVEL_NAME_NUMBER
+					+ push("text", "")
+					+ SET_MEMBER
+					+ LEVEL_NAME_TEXT
+					+ push("text")
+					+ read("ninjaName")
+					+ SET_MEMBER
+					+ LEVEL_NAME_TEXT
+					+ push("autoSize", True)
+					+ SET_MEMBER
+					+ LEVEL_NAME_TEXT
+					+ push("_x", 3)
+					+ SET_MEMBER
+					+ LEVEL_NAME
+					+ push("_visible", True)
+					+ SET_MEMBER,
+				),
+			),
+			(0x5DA0, 0x5DA0, fade(LEVEL_NAME, 100, "easeInOut")),
+		),
+	),
+)
+
+
+def splice(code, start, end, new):
+	"""Replace code[start:end] of a script and correct the jumps and function sizes around it."""
+	grown = len(new) - (end - start)
+	out, at = bytearray(code), 0
+	while at < len(code):
+		if start <= at < end:
+			at = end
+			continue
+		after = at + (1 if code[at] < 0x80 else 3 + struct.unpack_from("<H", code, at + 1)[0])
+		if code[at] in (FUNCTION, FUNCTION2):
+			size = struct.unpack_from("<H", code, after - 2)[0]
+			if after <= start and end <= after + size:
+				struct.pack_into("<H", out, after - 2, size + grown)
+		elif code[at] in (JUMP, IF):
+			target = after + struct.unpack_from("<h", code, after - 2)[0]
+			if (after <= start) != (target <= start):
+				struct.pack_into("<h", out, after - 2, target - after + (grown if target > start else -grown))
+		at = after
+	out[start:end] = new
+	return bytes(out)
+
+
+def patch_screen(gfx, sha256, tag, edits):
+	"""A .gfx file is 16 bytes of header, with the size of the movie in the last four, and the movie as a zlib stream."""
+	if hashlib.sha256(gfx).hexdigest() != sha256:
+		die("the OBB has another version of the screens: not the 1.33.5 data this tool knows")
+	movie = zlib.decompress(gfx[16:])
+	start = tag + 6  # the tag has a 2-byte code and a 4-byte length before the script
+	end = start + struct.unpack_from("<I", movie, tag + 2)[0]
+	code = movie[start:end]
+	for first, last, new in reversed(edits):
+		code = splice(code, first - start, last - start, new)
+	size = struct.pack("<I", start + len(code) + len(movie) - end)
+	movie = movie[:4] + size + movie[8 : tag + 2] + struct.pack("<I", len(code)) + code + movie[end:]
+	return gfx[:12] + size + zlib.compress(movie, 9)
+
+
 def build_tool(name):
 	found = shutil.which(name)
 	if found:
@@ -209,7 +872,13 @@ def main():
 	p.add_argument("out", type=Path, help="the patched, signed APK to write")
 	p.add_argument("--fps", type=int, choices=sorted(FPS), help="frame rate limit (shipped: 30, kept without this)")
 	p.add_argument("--free-store", action="store_true", help="grant every purchase in the store for free")
-	p.add_argument("--debuggable", action="store_true", help="let adb backup copy the save")
+	p.add_argument("--debuggable", action="store_true", help="mark the copy as debuggable and allow adb backup")
+	p.add_argument(
+		"--name-editor",
+		type=Path,
+		metavar="OBB",
+		help="switch on the game's editor for the ninja's name; reads three screens from the game's main.*.obb",
+	)
 	p.add_argument(
 		"--keystore",
 		type=Path,
@@ -218,6 +887,13 @@ def main():
 	)
 	args = p.parse_args()
 	zipalign, apksigner = build_tool("zipalign"), build_tool("apksigner")
+	screens = {}
+	if args.name_editor:
+		with zipfile.ZipFile(args.name_editor) as obb:
+			for name, *change in SCREENS:
+				if name not in obb.namelist():
+					die(f"{args.name_editor} has no {name}")
+				screens[f"assets/{name}"] = patch_screen(obb.read(name), *change)
 
 	with tempfile.TemporaryDirectory() as tmp:
 		unsigned, aligned = Path(tmp) / "unsigned.apk", Path(tmp) / "aligned.apk"
@@ -231,13 +907,18 @@ def main():
 					continue
 				data = src.read(item)
 				if item.filename == LIB:
-					data = patch_lib(data, args.fps, args.free_store)
+					data = patch_lib(data, args.fps, args.free_store, bool(screens))
 				elif item.filename == "AndroidManifest.xml":
-					data = patch_app_class(data)
+					data = remove_storage_access(patch_min_sdk(patch_config_changes(patch_app_class(data))))
 					if args.debuggable:
 						data = patch_manifest(data)
+					data = add_save_kit(data)
 				dst.writestr(item, data, compress_type=item.compress_type)
 			dst.writestr("classes2.dex", base64.b64decode("".join(CUTOUT_DEX)), compress_type=zipfile.ZIP_DEFLATED)
+			save_kit = zlib.decompress(base64.b64decode(SAVE_KIT_DEX))
+			dst.writestr("classes3.dex", save_kit, compress_type=zipfile.ZIP_DEFLATED)
+			for name, data in screens.items():
+				dst.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
 		subprocess.run([zipalign, "-p", "-f", "4", unsigned, aligned], check=True)
 
 		if not args.keystore.exists():

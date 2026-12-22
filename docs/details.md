@@ -4,12 +4,20 @@ Clumsy Ninja for Android went offline-only in 2018. Its sign-in fails and its cl
 progress lives only on the phone. On a current phone the game has more problems. This page covers each.
 
 Everything here is for build 1.33.5 of `com.naturalmotion.clumsyninja` on a 64-bit ARM phone, with your own copy of
-the game.
+the game. A patched copy needs Android 8 or later.
 
 ## The storage permission screen never goes away
 
-Android 13 and later do not grant the old storage permission from the game's own dialog. Grant it over adb, and
-again after every reinstall:
+At its first start the game asks for the storage permission until it gets it. Android 13 and later never grant that
+permission, so a new install stops at this screen.
+
+Every patched copy starts without the question. The game keeps its data file and its save in its own folders, which need
+no permission. The patch tells the game that it has the permission, and removes the permission from the manifest.
+
+A photo that you save from the game goes to `DCIM/Camera`. Android 11 and later allow that without a permission. On
+Android 8 to 10 the photo stays in the photo book of the game and does not reach the gallery.
+
+The Google Play copy still asks. Grant it the permission over adb, and again after every reinstall:
 
 ```sh
 adb shell pm grant --user 0 com.naturalmotion.clumsyninja android.permission.READ_EXTERNAL_STORAGE
@@ -52,6 +60,17 @@ Every patched copy skips that step after a break of less than 30 minutes. The ni
 an open store or window stays open. The quest pause timer and the XP boost icon come back as before. After 30 minutes or
 more, the game shows the loading screen and a new activity as before.
 
+## The screen turns off, or dark mode restarts the game
+
+The game can keep the screen on, but nothing in it ever asks for that. Every patched copy keeps the screen on while the
+game is open. Close the game when you stop playing, or it uses the battery until you do.
+
+Android also starts the game's activity again when dark mode changes or a Bluetooth keyboard connects. The manifest of a
+patched copy tells Android that the game goes on through these changes.
+
+On a Galaxy S24 Ultra with Android 17 the screen stays on. The change for dark mode and keyboards is not tested on a
+phone yet.
+
 ## The game takes a minute to start
 
 Measured on a Galaxy S24 Ultra with Android 17 and Battery Saver on, from a tap on the icon to the game: a copy made
@@ -88,7 +107,7 @@ of the package. `--fps 60` selects mode 1. `--fps 120` selects mode 0 and raises
 adb shell pm path --user 0 com.naturalmotion.clumsyninja   # prints package:/data/app/…/base.apk
 adb pull /data/app/…/base.apk
 adb pull /sdcard/Android/obb/com.naturalmotion.clumsyninja obb
-clumsy-ninja-patch base.apk patched.apk --fps 60 --free-store --debuggable
+clumsy-ninja-patch base.apk patched.apk --fps 60 --free-store
 ```
 
 The tool needs Python 3, a JDK (`keytool`) and the Android build-tools (`zipalign`, `apksigner`) on `PATH` or under
@@ -116,25 +135,74 @@ arrive, and the game shows "Purchase successful". Checked on the phone: a gem pa
 amounts were still there after a restart. A pack bought from the "You need more gems!" window of an outfit works the
 same way.
 
-## The save cannot be copied
+## The ninja's name cannot be changed
 
-The save is in `/sdcard/Android/data/com.naturalmotion.clumsyninja/files/Documents`. The game creates that folder for
-itself alone: adb, USB file transfer and file managers cannot open it, and the Google Play copy forbids `adb backup`.
+The game has an editor for the ninja's name, but its title bar and its button stay above the top edge of the screen.
+No screen shows the name: the belt screen says "You".
 
-`--debuggable` lifts that for the patched copy. Confirm each command on the phone's screen:
+`--name-editor` lets the title bar in and shows the name under the level bar and on the belt screen. The option needs
+the data file of the game, which the commands above copy into `obb`:
 
 ```sh
-adb backup -f clumsy-ninja.ab -noapk com.naturalmotion.clumsyninja
-adb restore clumsy-ninja.ab
+clumsy-ninja-patch base.apk patched.apk --fps 120 --free-store \
+    --name-editor obb/main.13300053.com.naturalmotion.clumsyninja.obb
 ```
 
-Start the game and leave it with the Home key before a backup. Android skips an app that was force-stopped, and the
-archive is then only 47 bytes.
+1. Tap the arrow at the bottom right, then the button with the ninja.
+2. The "Customisation" title bar slides in at the top left. Tap the pencil on it.
+3. Type a name and confirm. The name replaces the title.
+4. Close the screen. The name is now under the level bar. A tap on the level bar hides it while the XP numbers show.
 
-A restore sets the storage permission back to denied. Grant it again as above, or the game stops at its permission
-screen.
+The belt screen opens each time the ninja reaches a new belt, first at level 3. The name replaces "You" there.
 
-Backup and restore are checked on Android 11 and Android 17. `run-as` does not reach the folder, debuggable or not.
+- A name has 14 characters at most. On the belt screen, a name of more than 7 characters gets a smaller font. A
+  name with many wide letters, such as `W`, can still be cut off at the edges there.
+- Only plain letters, digits and signs stay (ASCII). The patch removes every other character, such as `ł` or `é`. With
+  one of those in the name, the game would refuse its own save at the next start and replace it with a new one.
+- A save from before the patch keeps working. The game gives every new save the name "Ninja!". Until you choose another
+  name, the title is "Customisation", the belt screen says "You" and nothing is under the level bar. To get this back,
+  enter `Ninja!`.
+
+The tool reads three screens from the data file, changes their scripts and puts them into the APK. The data file itself
+stays as it is, on the computer and on the phone. The game looks for a file in the data file first and in the APK after
+that, so the patch swaps the two.
+
+## The save cannot be copied
+
+The save is in `/sdcard/Android/data/com.naturalmotion.clumsyninja/files`. The game creates that folder for itself
+alone: adb, USB file transfer and file managers cannot open it, and the Google Play copy forbids `adb backup`.
+
+Every patched copy can back up its own save:
+
+1. Start the game once, so that Android adds the entries to its icon. Leave the game with the Home key: it saves then.
+2. Hold the icon of the game and tap "Back up save". Choose a place for the zip file.
+3. To put a backup back, hold the icon and tap "Restore save". Choose the file and confirm. The game closes, and the
+   progress that was in it is lost.
+
+A backup holds the progress, the coins and gems, the purchases, the name and the photos. It is about 2.5 MB with one
+photo. The shader cache stays out of it, so the first start after a restore builds that again. The game checks its save
+against an ID that it made at its first start. That ID is in the backup too, so a backup also works after a reinstall
+and on another phone.
+
+A computer can do the same over adb:
+
+```sh
+save=content://com.naturalmotion.clumsyninja.saves
+adb exec-out content read --user 0 --uri $save/save > clumsy-ninja-save.zip    # back up
+adb shell content write --user 0 --uri $save/save < clumsy-ninja-save.zip      # restore, in two steps
+adb shell content call --user 0 --uri $save --method restore
+```
+
+The source of this part is in `src/port/saves`. The tool adds it as `classes3.dex`, with one screen and two providers in
+the manifest. Only adb can use the provider for the computer. The code asks for no permission.
+
+`--debuggable` stays for `adb backup` and a debugger. A backup does not need it.
+
+## What the settings page shows
+
+The page ends with the revision and the build version of the game. Every patched copy adds two lines there: the release
+of this tool and `ko-fi.com/mattfor`. A tap on the second line opens that page in the browser. The original credits stay
+as they are.
 
 ## Install the patched copy
 
@@ -149,8 +217,9 @@ adb shell mkdir -p /sdcard/Android/obb/com.naturalmotion.clumsyninja
 adb push obb/. /sdcard/Android/obb/com.naturalmotion.clumsyninja/
 ```
 
-Then grant the storage permission as above. Android gives the pushed data file to the game at its first start. To go
-back, remove the patched copy and install the game from Google Play again.
+Push the data file before the first start: Android gives it to the game then. The game deletes a data file that it
+cannot open, so keep the copy on the computer. To go back, remove the patched copy and install the game from Google Play
+again.
 
 A later patched copy that has the same signing key installs over the first one, and the progress stays:
 `adb install -r --user 0 patched.apk`.

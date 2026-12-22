@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Run by `release`: the settings page of a patched copy shows this version
+set -euo pipefail
+
+sed -i -E "s/^(VERSION = )\"[^\"]*\"/\1\"$1\"/" bin/clumsy-ninja-patch
